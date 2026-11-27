@@ -1,0 +1,133 @@
+{
+  "name": "compose-preview-kc",
+  "displayName": "Compose Preview (kc)",
+  "description": "Renders Jetpack Compose @Preview functions in VS Code: compiled with kc, drawn with layoutlib, refreshed on save.",
+  "version": "0.1.0",
+  "publisher": "barteo",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/barteo/vsc-compose-preview"
+  },
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "compose",
+    "jetpack compose",
+    "preview",
+    "android",
+    "kotlin",
+    "kc",
+    "layoutlib"
+  ],
+  "activationEvents": [
+    "onLanguage:kotlin",
+    "workspaceContains:**/*.kt"
+  ],
+  "main": "./out/src/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "composePreview.show",
+        "title": "Show Compose Preview",
+        "category": "Compose Preview",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "composePreview.refreshModel",
+        "title": "Re-import Gradle Project",
+        "category": "Compose Preview"
+      },
+      {
+        "command": "composePreview.restartRenderer",
+        "title": "Restart Renderer",
+        "category": "Compose Preview"
+      },
+      {
+        "command": "composePreview.showLog",
+        "title": "Show Log",
+        "category": "Compose Preview"
+      },
+      {
+        "command": "composePreview.togglePin",
+        "title": "Pin or Unpin the Previewed File",
+        "category": "Compose Preview"
+      },
+      {
+        "command": "composePreview.showFunction",
+        "title": "Show Preview of Function",
+        "category": "Compose Preview"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "composePreview.show",
+          "when": "resourceExtname == .kt",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "composePreview.showFunction",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Compose Preview",
+      "properties": {
+        "composePreview.kcPath": {
+          "type": "string",
+          "default": "",
+          "description": "The kc binary. Empty: the one the kcls extension bundles, else kc on PATH."
+        },
+        "composePreview.javaHome": {
+          "type": "string",
+          "default": "",
+          "description": "The JDK (17 or newer) that runs the renderer and javac. Empty: JAVA_HOME, else the java on PATH."
+        },
+        "composePreview.variant": {
+          "type": "string",
+          "default": "",
+          "description": "The debug variant to preview, such as demoDebug. Empty: each module's first debug variant by name."
+        },
+        "composePreview.gradleArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments for the Gradle import, such as -PcomposePreview.resources=screenshotTest."
+        },
+        "composePreview.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a Preview lens above preview functions."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "build-daemon": "sh scripts/build-daemon.sh",
+    "vscode:prepublish": "npm run build-daemon && npm run compile",
+    "test": "npm run compile && node --test \"out/test/unit/*.test.js\"",
+    "test:integration": "npm run compile && node out/test/integration/run.js",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.4.0"
+  }
+}

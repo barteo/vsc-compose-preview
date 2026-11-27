@@ -1,0 +1,10 @@
+node_modules/
+out/
+build/
+dist/
+*.vsix
+.vscode-test/
+test/fixtures/**/build/
+test/fixtures/**/.gradle/
+test/fixtures/**/.kotlin/
+test/fixtures/**/local.properties

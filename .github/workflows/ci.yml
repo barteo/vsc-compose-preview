@@ -1,0 +1,113 @@
+name: CI
+
+# Compiles the extension, runs the unit tests and packages the .vsix. Then the integration tests open
+# the packaged extension in VS Code on test/fixtures/simple: kc (built from its repository) compiles,
+# layoutlib renders, and edits in the file, in an upstream module and in res/ must change the images.
+# release.yml runs this workflow too, and publishes the .vsix it leaves.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build, unit tests, package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test
+
+      # vscode:prepublish builds dist/daemon.jar (javac against the pinned renderer jar) and compiles.
+      - name: Package
+        run: npm run package -- --out compose-preview-kc.vsix
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: vsix
+          path: compose-preview-kc.vsix
+          if-no-files-found: error
+
+  integration:
+    name: Integration tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: barteo/kotlin-compiler-go
+          path: kc-src
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: kc-src/go.mod
+          cache-dependency-path: kc-src/go.mod
+      - name: Build kc
+        working-directory: kc-src
+        run: go build -o "$RUNNER_TEMP/kc" ./cmd/kc
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Gradle's cache also holds the renderer and layoutlib after the first run, so the extension
+      # takes them from there instead of downloading them.
+      - name: Cache Gradle
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('test/fixtures/simple/**/*.gradle.kts', 'test/fixtures/simple/gradle/wrapper/gradle-wrapper.properties', 'test/fixtures/simple/gradle.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: vsix
+      - name: Unpack the .vsix
+        run: unzip -q compose-preview-kc.vsix -d "$RUNNER_TEMP/vsix"
+
+      - name: npm ci
+        run: npm ci
+      - name: Compile the tests
+        run: npm run compile
+
+      # The fixture has no local.properties: AGP finds the runner's SDK through ANDROID_HOME.
+      - name: Integration tests
+        env:
+          KC: ${{ runner.temp }}/kc
+          CP_TEST_EXTENSION: ${{ runner.temp }}/vsix/extension
+        run: xvfb-run -a node out/test/integration/run.js

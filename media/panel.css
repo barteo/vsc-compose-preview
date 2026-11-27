@@ -1,0 +1,152 @@
+body {
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  color: var(--vscode-foreground);
+  padding: 0 12px 24px;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-descriptionForeground);
+  border-bottom: 1px solid var(--vscode-panel-border);
+  z-index: 1;
+}
+
+#summary {
+  margin-left: auto;
+}
+
+button.icon {
+  font: inherit;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  border: none;
+  border-radius: 2px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+button.icon:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+button.icon[aria-pressed="true"] {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+
+.card.flash {
+  animation: flash 1.2s ease-out;
+}
+
+@keyframes flash {
+  from { box-shadow: 0 0 0 3px var(--vscode-focusBorder); }
+  to { box-shadow: 0 0 0 3px transparent; }
+}
+
+#status.busy::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--vscode-progressBar-background);
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  from { opacity: 0.3; }
+  to { opacity: 1; }
+}
+
+#cards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+h3.method {
+  flex-basis: 100%;
+  margin: 16px 0 0;
+  font-size: 1em;
+  font-family: var(--vscode-editor-font-family);
+}
+
+.card {
+  margin: 0;
+  max-width: 100%;
+  cursor: pointer;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 4px;
+  padding: 6px;
+}
+
+.card:hover,
+.card:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+.card img {
+  display: block;
+  max-width: min(100%, 420px);
+  height: auto;
+}
+
+.card figcaption {
+  margin-top: 4px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.card.failed {
+  border-color: var(--vscode-inputValidation-errorBorder);
+  max-width: 420px;
+}
+
+.error p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+
+pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.9em;
+  max-height: 320px;
+  overflow: auto;
+}
+
+#problem {
+  margin-top: 12px;
+}
+
+#problem h2 {
+  font-size: 1.1em;
+}
+
+#problem-actions button {
+  margin-right: 8px;
+  padding: 4px 12px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border: none;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+#problem-actions button:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+.empty {
+  color: var(--vscode-descriptionForeground);
+}

@@ -1,0 +1,268 @@
+// Gradle init script for the Compose preview extension. It writes, per module, what the extension
+// needs to compile the module with kc and to render its @Preview functions with layoutlib, and
+// builds only the inputs Gradle alone can make (linked resources, R classes, upstream jars, KSP's
+// output). It never compiles the module's own Kotlin and edits no build file.
+//
+//   ./gradlew -I compose-preview.init.gradle [-PcomposePreview.variant=demoDebug] composePreviewModel
+//
+// Each Android module gets composePreviewModel<Variant> for each debug variant, and
+// composePreviewModel, which runs the one -PcomposePreview.variant names, or else the first debug
+// variant by name. A Kotlin/JVM module's composePreviewModel writes how to compile it. A task writes
+// build/composePreview/<variant>.json and prints "COMPOSE_PREVIEW_MODEL <path>".
+//
+// Resources come from AGP's unit-test component, with its Android resources included (the default),
+// or with -PcomposePreview.resources=screenshotTest from the screenshot-test component (also pass
+// -Pandroid.experimental.enableScreenshotTest=true). Both give the same images.
+//
+// It works with the configuration cache and isolated projects: each project is configured on its
+// own, and the tasks hold only providers and file collections. AGP's and KGP's types aren't on an
+// init script's class path, so Groovy reaches them dynamically.
+
+import groovy.json.JsonOutput
+import java.util.zip.ZipFile
+import org.gradle.api.Action
+import org.gradle.api.DefaultTask
+import org.gradle.api.attributes.Attribute
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
+abstract class ComposePreviewModelTask extends DefaultTask {
+  @Input abstract Property<String> getProjectPath()
+  @Input abstract Property<String> getProjectDirPath()
+  @Input abstract Property<String> getVariantName()
+  @Input abstract Property<String> getKind()
+  @Input abstract ListProperty<String> getErrors()
+
+  // How kc compiles the module, from its Kotlin compile task.
+  @Input abstract Property<String> getCompileTask()
+  @Input @Optional abstract Property<String> getModuleName()
+  @Input @Optional abstract Property<String> getJvmTarget()
+  @Input @Optional abstract Property<String> getJdkHome()
+  @Input abstract Property<Boolean> getNoJdk()
+  @Input abstract ListProperty<String> getOptIns()
+  @Input abstract ListProperty<String> getFreeArgs()
+  @Input @Optional abstract Property<String> getKotlincOutput()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getSources()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getCompileClassPath()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getFriendPaths()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getPluginClassPath()
+
+  // How layoutlib renders it; empty for a module that doesn't use Compose.
+  @Input abstract Property<Boolean> getRender()
+  @Input @Optional abstract Property<String> getResourceMode()
+  @Input @Optional abstract Property<String> getNamespace()
+  @Input @Optional abstract Property<String> getSdkDir()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getResourceApk()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getTestRJars()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getRuntimeClassPath()
+  @InputFiles @PathSensitive(PathSensitivity.ABSOLUTE) abstract ConfigurableFileCollection getAndroidJar()
+
+  @OutputFile abstract RegularFileProperty getOutput()
+
+  static final Map<String, String> KNOWN_PLUGINS = [
+    "compose-compiler-plugin"      : "compose",
+    "serialization-compiler-plugin": "serialization",
+    "parcelize-compiler"           : "parcelize",
+    "dev.zacsweers.metro:compiler" : "metro",
+  ]
+  static final List<String> REGISTRARS = ["CompilerPluginRegistrar", "ComponentRegistrar"]
+    .collect { "META-INF/services/org.jetbrains.kotlin.compiler.plugin.$it".toString() }
+
+  @TaskAction
+  void write() {
+    def paths = { ConfigurableFileCollection c -> c.files.collect { it.path } }
+    def m = new LinkedHashMap<String, Object>()
+    m.project = projectPath.get()
+    m.projectDir = projectDirPath.get()
+    m.variant = variantName.get()
+    m.kind = kind.get()
+    m.compile = [
+      task       : compileTask.get(),
+      sources    : sources.asFileTree.files.findAll { it.name.endsWith(".kt") || it.name.endsWith(".java") }
+        .collect { it.path }.unique().sort(),
+      classPath  : paths(compileClassPath),
+      friendPaths: paths(friendPaths),
+      moduleName : moduleName.getOrNull(),
+      jvmTarget  : jvmTarget.getOrNull(),
+      jdkHome    : jdkHome.getOrNull(),
+      noJdk      : noJdk.get(),
+      optIns     : (optIns.get() + freeArgs.get().findAll { it.startsWith("-opt-in=") }.collect { it.substring(8) }).unique(),
+      explicitApi: freeArgs.get().findAll { it.startsWith("-Xexplicit-api=") }.collect { it.substring(15) }.find(),
+      plugins    : plugins(),
+      output     : kotlincOutput.getOrNull(),
+    ]
+    if (render.get()) {
+      def fonts = sdkDir.isPresent() ? new File(sdkDir.get(), "fonts") : null
+      m.render = [
+        resourceMode    : resourceMode.get(),
+        namespace       : namespace.get(),
+        resourceApk     : resourceApk.files.find { it.name.endsWith(".ap_") }?.path,
+        // The test component's R classes carry the APK's resource ids, so they go before the
+        // libraries' placeholder R classes.
+        rJars           : paths(testRJars),
+        runtimeClassPath: paths(runtimeClassPath),
+        androidJar      : paths(androidJar),
+        fontsPath       : fonts?.isDirectory() ? fonts.path : "",
+      ]
+    }
+    m.errors = errors.get()
+    def out = output.get().asFile
+    out.parentFile.mkdirs()
+    out.text = JsonOutput.prettyPrint(JsonOutput.toJson(m))
+    println "COMPOSE_PREVIEW_MODEL ${out.path}"
+  }
+
+  List<String> plugins() {
+    pluginClassPath.files.findAll { f ->
+      f.isFile() && f.name.endsWith(".jar") && new ZipFile(f).withCloseable { z -> REGISTRARS.any { z.getEntry(it) != null } }
+    }.collect { f ->
+      def c = coordinates(f)
+      KNOWN_PLUGINS.find { c.contains(it.key) }?.value ?: c
+    }.unique()
+  }
+
+  // group:artifact of a jar in Gradle's cache (files-2.1/group/artifact/version/hash/jar).
+  static String coordinates(File jar) {
+    def parts = jar.path.split(java.util.regex.Pattern.quote(File.separator)) as List
+    int i = parts.indexOf("files-2.1")
+    i >= 0 && parts.size() > i + 2 ? "${parts[i + 1]}:${parts[i + 2]}" : jar.name
+  }
+}
+
+class ComposePreviewModel {
+  static final Attribute<String> ARTIFACT_TYPE = Attribute.of("artifactType", String)
+
+  static Object call(Object target, String prefix) {
+    def m = target.class.methods.find { it.name.startsWith(prefix) && it.parameterCount == 0 }
+    m?.invoke(target)
+  }
+
+  /** Copies the Kotlin compile task's settings into t, without depending on the task. */
+  static void compileSettings(ComposePreviewModelTask t, Object kt) {
+    t.compileTask.set(kt.path)
+    def options = kt.compilerOptions
+    t.moduleName.set(options.moduleName)
+    t.jvmTarget.set(options.jvmTarget.map { it.target })
+    t.noJdk.set(options.noJdk.orElse(false))
+    t.optIns.set(options.optIn)
+    t.freeArgs.set(options.freeCompilerArgs)
+    t.sources.from(kt.sources)
+    t.sources.from(kt.javaSources)
+    t.compileClassPath.from(kt.libraries)
+    t.friendPaths.from(kt.friendPaths)
+    t.pluginClassPath.from(kt.pluginClasspath)
+    t.kotlincOutput.set(kt.destinationDirectory.get().asFile.path)
+    try {
+      def java = call(kt.kotlinJavaToolchain, "getJavaExecutable")
+      t.jdkHome.set(java.get().asFile.canonicalFile.parentFile.parentFile.path)
+    } catch (Exception ignored) {
+    }
+  }
+
+  static void android(Project p, String kind) {
+    def ac = p.extensions.getByName("androidComponents")
+    def mode = p.providers.gradleProperty("composePreview.resources").getOrElse("unitTest")
+    if (mode == "unitTest") {
+      ac.beforeVariants(ac.selector().all(), { vb ->
+        if (vb.buildType == "debug") vb.hostTests["UnitTest"]?.includeAndroidResources = true
+      } as Action)
+    } else {
+      // AGP makes the screenshot-test component only for a module whose experimental properties
+      // enable it, besides the gradle property. This sets it in memory; no build file changes.
+      p.extensions.getByName("android").experimentalProperties.put("android.experimental.enableScreenshotTest", true)
+    }
+    def wanted = p.providers.gradleProperty("composePreview.variant").getOrNull()
+    p.tasks.register("composePreviewModel") { t ->
+      t.group = "compose preview"
+      t.description = "Writes what the Compose preview extension needs for one debug variant."
+      def names = p.tasks.names.findAll { it.startsWith("composePreviewModel") && it != "composePreviewModel" }.sort()
+      def pick = wanted ? names.find { it == "composePreviewModel" + wanted.capitalize() } : null
+      pick = pick ?: names.find()
+      if (pick) t.dependsOn(pick)
+    }
+    ac.onVariants(ac.selector().withBuildType("debug"), { variant ->
+      def name = variant.name
+      def cap = name.capitalize()
+      p.tasks.register("composePreviewModel$cap", ComposePreviewModelTask) { t ->
+        t.group = "compose preview"
+        t.doNotTrackState("the extension reads the model after every run")
+        t.description = "Writes what the Compose preview extension needs for the $name variant."
+        t.projectPath.set(p.path)
+        t.projectDirPath.set(p.projectDir.path)
+        t.variantName.set(name)
+        t.kind.set(kind)
+        t.output.set(p.layout.buildDirectory.file("composePreview/${name}.json"))
+        def errors = []
+
+        def ktName = "compile${cap}Kotlin"
+        if (p.tasks.names.contains(ktName)) compileSettings(t, p.tasks.named(ktName).get())
+        else { errors << "no task $ktName".toString(); t.compileTask.set(""); t.noJdk.set(false) }
+        // KSP's generated sources and classes are part of what kc compiles; KSP doesn't compile
+        // the module itself.
+        def ksp = "ksp${cap}Kotlin"
+        if (p.tasks.names.contains(ksp)) t.dependsOn(ksp)
+
+        boolean compose = p.pluginManager.hasPlugin("org.jetbrains.kotlin.plugin.compose")
+        t.render.set(compose)
+        if (compose) {
+          def component = mode == "unitTest" ? "UnitTest" : "ScreenshotTest"
+          def packageTask = "package${cap}${component}For${component}"
+          def processTask = "process${cap}${component}Resources"
+          t.resourceMode.set(mode)
+          t.namespace.set(variant.namespace)
+          t.sdkDir.set(ac.sdkComponents.sdkDirectory.map { it.asFile.path })
+          t.androidJar.from(ac.sdkComponents.bootClasspath)
+          t.runtimeClassPath.from(variant.runtimeConfiguration.incoming.artifactView {
+            attributes { attribute(ARTIFACT_TYPE, "android-classes-jar") }
+          }.files)
+          // An application's unit tests use the app's own linked resources: its R classes, with every
+          // library's, come from process<Variant>Resources.
+          if (!p.tasks.names.contains(processTask) && kind == "android-application") processTask = "process${cap}Resources"
+          if (p.tasks.names.contains(packageTask) && p.tasks.names.contains(processTask)) {
+            t.resourceApk.from(p.tasks.named(packageTask))
+            t.testRJars.from(p.files(p.tasks.named(processTask)).filter { it.name == "R.jar" })
+          } else {
+            errors << (mode == "unitTest"
+              ? "no task $packageTask: the unit tests of $name are disabled"
+              : "no task $packageTask: run with -Pandroid.experimental.enableScreenshotTest=true, or -PcomposePreview.resources=unitTest").toString()
+          }
+        }
+        t.errors.set(errors)
+      }
+    } as Action)
+  }
+
+  static void jvm(Project p) {
+    p.tasks.register("composePreviewModel", ComposePreviewModelTask) { t ->
+      t.group = "compose preview"
+      t.doNotTrackState("the extension reads the model after every run")
+      t.description = "Writes how the Compose preview extension compiles this Kotlin/JVM module."
+      t.projectPath.set(p.path)
+      t.projectDirPath.set(p.projectDir.path)
+      t.variantName.set("jvm")
+      t.kind.set("jvm")
+      t.render.set(false)
+      t.output.set(p.layout.buildDirectory.file("composePreview/jvm.json"))
+      compileSettings(t, p.tasks.named("compileKotlin").get())
+      t.errors.set([])
+    }
+  }
+}
+
+if (gradle.parent == null) {
+  gradle.lifecycle.beforeProject { Project p ->
+    p.pluginManager.withPlugin("com.android.library") { ComposePreviewModel.android(p, "android-library") }
+    p.pluginManager.withPlugin("com.android.application") { ComposePreviewModel.android(p, "android-application") }
+    p.pluginManager.withPlugin("org.jetbrains.kotlin.jvm") { ComposePreviewModel.jvm(p) }
+  }
+}

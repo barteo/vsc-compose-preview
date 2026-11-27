@@ -1,0 +1,16 @@
+# Only out/src, dist/daemon.jar, gradle/, media/ and the docs go into the .vsix.
+src/**
+test/**
+out/test/**
+daemon/**
+scripts/**
+build/**
+.github/**
+.vscode-test/**
+node_modules/**
+tsconfig.json
+package-lock.json
+**/*.map
+**/*.ts
+.gitignore
+.vscode/**

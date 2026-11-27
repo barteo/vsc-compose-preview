@@ -1,0 +1,94 @@
+name: Release
+
+# A pushed tag v<version> (package.json's version) runs CI and publishes its .vsix as a GitHub
+# release. It also publishes to the VS Code Marketplace and Open VSX when the repository has their
+# tokens as the VSCE_PAT and OVSX_PAT secrets. A tag with a suffix, such as v0.2.0-rc.1, makes a
+# prerelease, which is on its release page only.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check-version:
+    name: Tag matches package.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [[ $TAG != "v$version" && $TAG != "v$version-"* ]]; then
+            echo "tag $TAG doesn't match package.json's version $version" >&2
+            exit 1
+          fi
+
+  ci:
+    needs: check-version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish the release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: vsix
+          path: dist
+
+      - name: Name and checksum
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mv compose-preview-kc.vsix "compose-preview-kc-${TAG#v}.vsix"
+          sha256sum compose-preview-kc-*.vsix > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/compose-preview-kc-*.vsix dist/SHA256SUMS \
+            --verify-tag --title "Compose Preview (kc) ${TAG#v}" --generate-notes "${flags[@]}"
+
+      - name: Publish the extension
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$TAG is a prerelease: not published to the marketplaces"
+            exit 0
+          fi
+          vsix=$(ls dist/compose-preview-kc-*.vsix)
+          if [ -n "$VSCE_PAT" ]; then
+            npx --yes @vscode/vsce@3 publish --packagePath "$vsix" --pat "$VSCE_PAT"
+          fi
+          if [ -n "$OVSX_PAT" ]; then
+            npx --yes ovsx@0.10 publish "$vsix" --pat "$OVSX_PAT"
+          fi
+          if [ -z "$VSCE_PAT$OVSX_PAT" ]; then
+            echo "no VSCE_PAT or OVSX_PAT secret: the extension is on the release page only"
+          fi
